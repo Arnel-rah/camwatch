@@ -3,6 +3,7 @@ package checker
 import (
 	"net"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -15,10 +16,10 @@ const (
 )
 
 type Device struct {
-	Name string
-	IP   string
-	Port int
-	Type DeviceType
+	Name string     `yaml:"name"`
+	IP   string     `yaml:"ip"`
+	Port int        `yaml:"port"`
+	Type DeviceType `yaml:"type"`
 }
 
 type Level string
@@ -50,6 +51,26 @@ func Diagnose(device Device) Diagnosis {
 		tcp:  CheckTCP,
 		rtsp: CheckRTSP,
 	})
+}
+
+func DiagnoseAll(devices []Device) []Diagnosis {
+	return diagnoseDevices(devices, Diagnose)
+}
+
+func diagnoseDevices(devices []Device, diagnoseOne func(Device) Diagnosis) []Diagnosis {
+	results := make([]Diagnosis, len(devices))
+	var wg sync.WaitGroup
+	wg.Add(len(devices))
+
+	for i, device := range devices {
+		go func(i int, device Device) {
+			defer wg.Done()
+			results[i] = diagnoseOne(device)
+		}(i, device)
+	}
+
+	wg.Wait()
+	return results
 }
 
 type diagnosticChecks struct {
