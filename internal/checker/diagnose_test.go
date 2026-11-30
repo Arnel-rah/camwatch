@@ -108,3 +108,45 @@ func TestDiagnoseSkipsRTSPForNonCamera(t *testing.T) {
 		t.Fatal("RTSP check was called for a non-camera")
 	}
 }
+
+func TestDiagnoseAllRunsConcurrentlyAndPreservesOrder(t *testing.T) {
+	devices := []Device{
+		{Name: "first"},
+		{Name: "second"},
+	}
+	started := make(chan struct{}, len(devices))
+	release := make(chan struct{})
+	done := make(chan []Diagnosis, 1)
+
+	go func() {
+		done <- diagnoseDevices(devices, func(device Device) Diagnosis {
+			started <- struct{}{}
+			<-release
+			return Diagnosis{Device: device, Status: StatusUp}
+		})
+	}()
+
+	for range devices {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			close(release)
+			t.Fatal("diagnostics did not start concurrently")
+		}
+	}
+	close(release)
+
+	select {
+	case results := <-done:
+		if len(results) != len(devices) {
+			t.Fatalf("got %d results, want %d", len(results), len(devices))
+		}
+		for i, result := range results {
+			if result.Device.Name != devices[i].Name {
+				t.Errorf("result %d is for %q, want %q", i, result.Device.Name, devices[i].Name)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("diagnostics did not finish")
+	}
+}
