@@ -2,6 +2,7 @@ package checker
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -14,9 +15,11 @@ func TestCheckRTSP(t *testing.T) {
 		name     string
 		response string
 		wantUp   bool
+		wantAuth bool
 	}{
 		{name: "accepts 200 OK", response: "RTSP/1.0 200 OK\r\n\r\n", wantUp: true},
-		{name: "rejects other status", response: "RTSP/1.0 401 Unauthorized\r\n\r\n"},
+		{name: "reports authentication required", response: "RTSP/1.0 401 Unauthorized\r\n\r\n", wantAuth: true},
+		{name: "rejects other status", response: "RTSP/1.0 404 Not Found\r\n\r\n"},
 	}
 
 	for _, tt := range tests {
@@ -45,8 +48,14 @@ func TestCheckRTSP(t *testing.T) {
 			if tt.wantUp && result.Err != nil {
 				t.Fatalf("CheckRTSP() error = %v, want nil", result.Err)
 			}
-			if !tt.wantUp && (result.Err == nil || !strings.Contains(result.Err.Error(), "401")) {
-				t.Fatalf("CheckRTSP() error = %v, want an error containing status 401", result.Err)
+			if tt.wantAuth && !errors.Is(result.Err, ErrRTSPAuthenticationRequired) {
+				t.Fatalf("CheckRTSP() error = %v, want ErrRTSPAuthenticationRequired", result.Err)
+			}
+			if tt.wantAuth && !strings.Contains(result.Err.Error(), "401") {
+				t.Fatalf("CheckRTSP() error = %v, want the RTSP status code", result.Err)
+			}
+			if !tt.wantUp && !tt.wantAuth && (result.Err == nil || !strings.Contains(result.Err.Error(), "404")) {
+				t.Fatalf("CheckRTSP() error = %v, want an error containing status 404", result.Err)
 			}
 		})
 	}
