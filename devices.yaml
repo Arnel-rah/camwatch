@@ -3,3 +3,7 @@ devices:
     ip: 127.0.0.1
     port: 8554
     type: camera
+  - name: test-portfolio
+    ip: 104.21.52.197
+    port: 443
+    type: server

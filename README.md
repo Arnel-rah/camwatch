@@ -1,20 +1,32 @@
 # Camwatch
 
-A small Go tool for diagnosing a network device and its RTSP stream.
+Camwatch is a small network and RTSP monitoring CLI written in Go. It is designed as a learning project around a practical infrastructure-monitoring workflow: inventory devices, check their reachability, and report actionable status.
 
-## Run the diagnostic
+## What it checks
 
-```sh
-go run ./cmd/checker
-```
+For each configured device, Camwatch runs checks in order and stops at the first failure:
 
-By default, the tool loads devices from `devices.yaml`. Specify another file with:
+1. ICMP ping for network reachability.
+2. TCP connection to the configured port.
+3. RTSP `OPTIONS` request for cameras only.
 
-```sh
-go run ./cmd/checker -config path/to/devices.yaml
-```
+Devices are checked concurrently with a configurable worker limit. Results preserve the inventory order and include the status, failed level, elapsed time, and technical error detail where available. Camwatch does not read or record video.
 
-Example configuration:
+Statuses:
+
+- `UP`: all applicable checks passed.
+- `DEGRADED`: ping succeeded, but the port or RTSP check failed.
+- `DOWN`: ping failed; the host may be unreachable or ICMP may be blocked.
+
+## Requirements
+
+- Go 1.26.5 or later.
+- Network access to the configured devices.
+- On Linux, unprivileged ICMP ping must be allowed by the system (see `net.ipv4.ping_group_range`). A failed ping prevents the later checks.
+
+## Configure devices
+
+Edit `devices.yaml` or provide a path to another YAML file:
 
 ```yaml
 devices:
@@ -26,17 +38,39 @@ devices:
     ip: 192.168.1.2
     port: 80
     type: switch
+  - name: Monitoring server
+    ip: 192.168.1.20
+    port: 443
+    type: server
 ```
 
-Supported device types are `camera`, `switch`, and `server`. Each device is checked concurrently, and results are printed in the same order as the YAML list. The diagnostic checks, in order:
+Supported types are `camera`, `switch`, and `server`. Each device requires a name, IP address or resolvable host name, port (`1`-`65535`), and type. Switches and servers are checked by ping and TCP only.
 
-1. Network availability via ICMP ping.
-2. TCP port accessibility.
-3. For cameras only, an RTSP `200 OK` response to an `OPTIONS` request.
+## Run
 
-The diagnostic stops at the first failure. On Linux, unprivileged ping depends on the system's ICMP configuration (`net.ipv4.ping_group_range`).
+```sh
+go run ./cmd/checker
+```
 
-## Test with MediaMTX
+Available options:
+
+```text
+-config   path to the device YAML file (default: devices.yaml)
+-timeout  timeout for each individual check (default: 5s)
+-workers  maximum devices checked concurrently (default: 10)
+-format   output format: table or json (default: table)
+```
+
+Examples:
+
+```sh
+go run ./cmd/checker -config devices.yaml -timeout 3s -workers 5
+go run ./cmd/checker -format json
+```
+
+The JSON output includes a summary and per-device latency in milliseconds for scripts and other tools. The process exits with `0` when all devices are `UP`, `1` when one or more devices are `DEGRADED` or `DOWN`, and `2` for configuration, argument, or output errors.
+
+## Try locally with MediaMTX
 
 Start a local RTSP server:
 
@@ -44,4 +78,12 @@ Start a local RTSP server:
 docker run --rm -p 8554:8554 bluenviron/mediamtx
 ```
 
-The default `devices.yaml` targets `127.0.0.1:8554`, so run the diagnostic while MediaMTX is running.
+Add a camera pointing to `127.0.0.1:8554` in the YAML file, then run Camwatch. Stop MediaMTX and run it again to see the status change.
+
+## Test and validate
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```

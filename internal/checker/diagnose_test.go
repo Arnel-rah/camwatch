@@ -119,7 +119,7 @@ func TestDiagnoseAllRunsConcurrentlyAndPreservesOrder(t *testing.T) {
 	done := make(chan []Diagnosis, 1)
 
 	go func() {
-		done <- diagnoseDevices(devices, func(device Device) Diagnosis {
+		done <- diagnoseDevices(devices, len(devices), func(device Device) Diagnosis {
 			started <- struct{}{}
 			<-release
 			return Diagnosis{Device: device, Status: StatusUp}
@@ -134,6 +134,7 @@ func TestDiagnoseAllRunsConcurrentlyAndPreservesOrder(t *testing.T) {
 			t.Fatal("diagnostics did not start concurrently")
 		}
 	}
+
 	close(release)
 
 	select {
@@ -148,5 +149,26 @@ func TestDiagnoseAllRunsConcurrentlyAndPreservesOrder(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("diagnostics did not finish")
+	}
+}
+
+func TestDiagnoseAllWithOptionsValidatesInputs(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		workers int
+	}{
+		{name: "zero timeout", timeout: 0, workers: 1},
+		{name: "negative timeout", timeout: -time.Second, workers: 1},
+		{name: "zero workers", timeout: time.Second, workers: 0},
+		{name: "negative workers", timeout: time.Second, workers: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := DiagnoseAllWithOptions(nil, tt.timeout, tt.workers); err == nil {
+				t.Fatal("DiagnoseAllWithOptions() error = nil, want validation error")
+			}
+		})
 	}
 }
