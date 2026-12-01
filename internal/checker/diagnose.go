@@ -49,6 +49,7 @@ type Diagnosis struct {
 	Latency time.Duration `json:"-"`
 	Detail  string        `json:"detail,omitempty"`
 	Message string        `json:"message"`
+	Change  string        `json:"change,omitempty"`
 }
 
 func Diagnose(device Device) Diagnosis {
