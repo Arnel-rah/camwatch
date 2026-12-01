@@ -106,6 +106,7 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 		{name: "non-positive workers", args: []string{"-workers", "0"}, want: "workers must be greater than zero"},
 		{name: "non-positive interval", args: []string{"-interval", "0s"}, want: "interval must be greater than zero"},
 		{name: "unsupported format", args: []string{"-format", "xml"}, want: "unsupported format"},
+		{name: "metrics without watch", args: []string{"-metrics-addr", "127.0.0.1:9090"}, want: "-metrics-addr requires -watch"},
 	}
 
 	for _, tt := range tests {

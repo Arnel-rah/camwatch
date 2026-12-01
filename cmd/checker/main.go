@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/Arnel-rah/camwatch/internal/checker"
 	"github.com/Arnel-rah/camwatch/internal/config"
+	"github.com/Arnel-rah/camwatch/internal/metrics"
 )
 
 type jsonDiagnosis struct {
@@ -63,6 +66,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	format := flags.String("format", "table", "output format: table or json")
 	watch := flags.Bool("watch", false, "run diagnostics continuously")
 	interval := flags.Duration("interval", 30*time.Second, "delay between checks in watch mode")
+	metricsAddr := flags.String("metrics-addr", "", "serve Prometheus metrics on this address (requires -watch)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -86,11 +90,48 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "unsupported format %q (expected table or json)\n", *format)
 		return 2
 	}
+	if *metricsAddr != "" && !*watch {
+		fmt.Fprintln(stderr, "-metrics-addr requires -watch")
+		return 2
+	}
 
 	devices, err := config.LoadDevices(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "load devices: %v\n", err)
 		return 2
+	}
+
+	var exporter *metrics.Exporter
+	var server *http.Server
+	var serverErrors <-chan error
+	if *metricsAddr != "" {
+		exporter, err = metrics.New()
+		if err != nil {
+			fmt.Fprintf(stderr, "initialize metrics: %v\n", err)
+			return 2
+		}
+
+		listener, err := net.Listen("tcp", *metricsAddr)
+		if err != nil {
+			fmt.Fprintf(stderr, "listen for metrics on %q: %v\n", *metricsAddr, err)
+			return 2
+		}
+		server = &http.Server{
+			Handler:           exporter.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		errorsFromServer := make(chan error, 1)
+		serverErrors = errorsFromServer
+		go func() {
+			errorsFromServer <- server.Serve(listener)
+		}()
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := server.Shutdown(shutdownCtx); err != nil {
+				fmt.Fprintf(stderr, "shutdown metrics server: %v\n", err)
+			}
+		}()
 	}
 
 	var previous map[string]checker.Status
@@ -101,6 +142,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return false, fmt.Errorf("run diagnostics: %w", err)
 		}
 		elapsed := time.Since(started)
+		if exporter != nil {
+			exporter.Record(results, elapsed)
+		}
 		if *watch {
 			previous = markChanges(results, previous)
 		}
@@ -123,10 +167,10 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 
 	if *watch {
-		if err := runWatch(ctx, *interval, func() error {
+		if err := runWatchWithServerErrors(ctx, *interval, func() error {
 			_, err := runCycle()
 			return err
-		}); err != nil {
+		}, serverErrors); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
@@ -251,6 +295,10 @@ func deviceKey(device checker.Device) string {
 }
 
 func runWatch(ctx context.Context, interval time.Duration, poll func() error) error {
+	return runWatchWithServerErrors(ctx, interval, poll, nil)
+}
+
+func runWatchWithServerErrors(ctx context.Context, interval time.Duration, poll func() error, serverErrors <-chan error) error {
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -265,6 +313,15 @@ func runWatch(ctx context.Context, interval time.Duration, poll func() error) er
 			timer.Stop()
 			return nil
 		case <-timer.C:
+		case err := <-serverErrors:
+			timer.Stop()
+			if err == nil {
+				return fmt.Errorf("metrics server stopped unexpectedly")
+			}
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return fmt.Errorf("metrics server failed: %w", err)
 		}
 	}
 }
