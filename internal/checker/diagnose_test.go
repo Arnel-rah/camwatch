@@ -2,13 +2,14 @@ package checker
 
 import (
 	"errors"
+	"syscall"
 	"testing"
 	"time"
 )
 
 var errTest = errors.New("check failed")
 
-func TestDiagnoseStopsAtFirstFailure(t *testing.T) {
+func TestDiagnoseClassifiesChecksInOrder(t *testing.T) {
 	tests := []struct {
 		name        string
 		ping        Result
@@ -24,8 +25,8 @@ func TestDiagnoseStopsAtFirstFailure(t *testing.T) {
 			ping:        Result{Err: errTest},
 			wantLevel:   LevelNetwork,
 			wantStatus:  StatusDown,
-			wantMessage: "Caméra parking: réseau ou alimentation indisponible",
-			wantCalls:   "ping",
+			wantMessage: "Caméra parking: injoignable par ICMP et TCP",
+			wantCalls:   "ping,tcp",
 		},
 		{
 			name:        "port failure",
@@ -54,6 +55,35 @@ func TestDiagnoseStopsAtFirstFailure(t *testing.T) {
 			wantLevel:   LevelStream,
 			wantStatus:  StatusUp,
 			wantMessage: "Caméra parking: tout répond",
+			wantCalls:   "ping,tcp,rtsp",
+		},
+		{
+			name:        "ICMP blocked but services respond",
+			ping:        Result{Err: errTest},
+			tcp:         Result{Up: true},
+			rtsp:        Result{Up: true},
+			wantLevel:   LevelStream,
+			wantStatus:  StatusUp,
+			wantMessage: "Caméra parking: ICMP sans réponse, mais port et flux RTSP OK",
+			wantCalls:   "ping,tcp,rtsp",
+		},
+		{
+			name:        "ICMP blocked but TCP responds with refusal",
+			ping:        Result{Err: errTest},
+			tcp:         Result{Err: syscall.ECONNREFUSED},
+			wantLevel:   LevelPort,
+			wantStatus:  StatusDegraded,
+			wantMessage: "Caméra parking: ICMP sans réponse, appareil joignable mais port TCP refusé",
+			wantCalls:   "ping,tcp",
+		},
+		{
+			name:        "RTSP requires authentication",
+			ping:        Result{Up: true},
+			tcp:         Result{Up: true},
+			rtsp:        Result{Err: ErrRTSPAuthenticationRequired},
+			wantLevel:   LevelStream,
+			wantStatus:  StatusDegraded,
+			wantMessage: "Caméra parking: réseau OK, port OK, authentification RTSP requise",
 			wantCalls:   "ping,tcp,rtsp",
 		},
 	}
@@ -106,6 +136,25 @@ func TestDiagnoseSkipsRTSPForNonCamera(t *testing.T) {
 	}
 	if calledRTSP {
 		t.Fatal("RTSP check was called for a non-camera")
+	}
+}
+
+func TestDiagnoseAcceptsTCPReachabilityWhenICMPIsBlocked(t *testing.T) {
+	checks := diagnosticChecks{
+		ping: func(string, time.Duration) Result { return Result{Err: errTest} },
+		tcp:  func(string, time.Duration) Result { return Result{Up: true} },
+		rtsp: func(string, time.Duration) Result {
+			t.Fatal("RTSP check was called for a server")
+			return Result{}
+		},
+	}
+
+	got := diagnose(Device{Name: "Serveur agence", Type: DeviceServer}, time.Second, checks)
+	if got.Status != StatusUp || got.Message != "Serveur agence: ICMP sans réponse, mais port TCP OK" {
+		t.Fatalf("diagnose() = {%q, %q}, want UP with TCP reachability message", got.Status, got.Message)
+	}
+	if got.Detail != errTest.Error() {
+		t.Fatalf("diagnose().Detail = %q, want the ICMP error", got.Detail)
 	}
 }
 

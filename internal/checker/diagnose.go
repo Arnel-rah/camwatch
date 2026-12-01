@@ -1,10 +1,12 @@
 package checker
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -125,19 +127,29 @@ func diagnose(device Device, timeout time.Duration, checks diagnosticChecks) Dia
 	address := net.JoinHostPort(device.IP, strconv.Itoa(device.Port))
 
 	ping := checks.ping(device.IP, timeout)
-	if !ping.Up {
-		return Diagnosis{
-			Device:  device,
-			Level:   LevelNetwork,
-			Status:  StatusDown,
-			Latency: time.Since(started),
-			Detail:  errorDetail(ping.Err),
-			Message: device.Name + ": réseau ou alimentation indisponible",
-		}
-	}
-
 	port := checks.tcp(address, timeout)
 	if !port.Up {
+		detail := combineNamedErrors("ping", ping.Err, "TCP", port.Err)
+		if !ping.Up {
+			if errors.Is(port.Err, syscall.ECONNREFUSED) {
+				return Diagnosis{
+					Device:  device,
+					Level:   LevelPort,
+					Status:  StatusDegraded,
+					Latency: time.Since(started),
+					Detail:  detail,
+					Message: device.Name + ": ICMP sans réponse, appareil joignable mais port TCP refusé",
+				}
+			}
+			return Diagnosis{
+				Device:  device,
+				Level:   LevelNetwork,
+				Status:  StatusDown,
+				Latency: time.Since(started),
+				Detail:  detail,
+				Message: device.Name + ": injoignable par ICMP et TCP",
+			}
+		}
 		return Diagnosis{
 			Device:  device,
 			Level:   LevelPort,
@@ -151,31 +163,53 @@ func diagnose(device Device, timeout time.Duration, checks diagnosticChecks) Dia
 	if device.Type == DeviceCamera {
 		stream := checks.rtsp(address, timeout)
 		if !stream.Up {
+			message := device.Name + ": réseau OK, port OK, flux KO"
+			if !ping.Up && errors.Is(stream.Err, ErrRTSPAuthenticationRequired) {
+				message = device.Name + ": ICMP sans réponse, port OK, authentification RTSP requise"
+			} else if !ping.Up {
+				message = device.Name + ": ICMP sans réponse, port OK, flux KO"
+			} else if errors.Is(stream.Err, ErrRTSPAuthenticationRequired) {
+				message = device.Name + ": réseau OK, port OK, authentification RTSP requise"
+			}
 			return Diagnosis{
 				Device:  device,
 				Level:   LevelStream,
 				Status:  StatusDegraded,
 				Latency: time.Since(started),
-				Detail:  errorDetail(stream.Err),
-				Message: device.Name + ": réseau OK, port OK, flux KO",
+				Detail:  combineNamedErrors("ping", ping.Err, "RTSP", stream.Err),
+				Message: message,
 			}
 		}
 
+		message := device.Name + ": tout répond"
+		detail := ""
+		if !ping.Up {
+			message = device.Name + ": ICMP sans réponse, mais port et flux RTSP OK"
+			detail = errorDetail(ping.Err)
+		}
 		return Diagnosis{
 			Device:  device,
 			Level:   LevelStream,
 			Status:  StatusUp,
 			Latency: time.Since(started),
-			Message: device.Name + ": tout répond",
+			Detail:  detail,
+			Message: message,
 		}
 	}
 
+	message := device.Name + ": réseau et port OK"
+	detail := ""
+	if !ping.Up {
+		message = device.Name + ": ICMP sans réponse, mais port TCP OK"
+		detail = errorDetail(ping.Err)
+	}
 	return Diagnosis{
 		Device:  device,
 		Level:   LevelPort,
 		Status:  StatusUp,
 		Latency: time.Since(started),
-		Message: device.Name + ": réseau et port OK",
+		Detail:  detail,
+		Message: message,
 	}
 }
 
@@ -184,4 +218,16 @@ func errorDetail(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func combineNamedErrors(firstName string, first error, secondName string, second error) string {
+	switch {
+	case first != nil && second != nil:
+		return fmt.Sprintf("%s: %v; %s: %v", firstName, first, secondName, second)
+	case first != nil:
+		return fmt.Sprintf("%s: %v", firstName, first)
+	case second != nil:
+		return fmt.Sprintf("%s: %v", secondName, second)
+	}
+	return ""
 }

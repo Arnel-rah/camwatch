@@ -4,25 +4,27 @@ Camwatch is a small network and RTSP monitoring CLI written in Go. It is designe
 
 ## What it checks
 
-For each configured device, Camwatch runs checks in order and stops at the first failure:
+For each configured device, Camwatch runs checks in order:
 
 1. ICMP ping for network reachability.
-2. TCP connection to the configured port.
-3. RTSP `OPTIONS` request for cameras only.
+2. TCP connection to the configured port, even when ping receives no reply.
+3. RTSP `OPTIONS` request for cameras only, when the TCP port is reachable.
+
+The diagnostic stops when neither ICMP nor TCP confirms reachability, or when a required service check fails.
 
 Devices are checked concurrently with a configurable worker limit. Results preserve the inventory order and include the status, failed level, elapsed time, and technical error detail where available. Camwatch does not read or record video.
 
 Statuses:
 
-- `UP`: all applicable checks passed.
-- `DEGRADED`: ping succeeded, but the port or RTSP check failed.
-- `DOWN`: ping failed; the host may be unreachable or ICMP may be blocked.
+- `UP`: the configured TCP port and all applicable RTSP checks passed. A missing ICMP reply does not override successful service checks.
+- `DEGRADED`: the device is reachable, but its TCP service or RTSP check failed, or the camera requested RTSP authentication.
+- `DOWN`: neither ICMP nor TCP confirmed that the device is reachable.
 
 ## Requirements
 
 - Go 1.26.5 or later.
 - Network access to the configured devices.
-- On Linux, unprivileged ICMP ping must be allowed by the system (see `net.ipv4.ping_group_range`). A failed ping prevents the later checks.
+- On Linux, unprivileged ICMP ping may be blocked by system permissions or the network (see `net.ipv4.ping_group_range`). Camwatch still checks the TCP port after a ping failure, so cameras that block ICMP can be recognized as reachable.
 
 ## Configure devices
 
@@ -44,7 +46,7 @@ devices:
     type: server
 ```
 
-Supported types are `camera`, `switch`, and `server`. Each device requires a name, IP address or resolvable host name, port (`1`-`65535`), and type. Switches and servers are checked by ping and TCP only.
+Supported types are `camera`, `switch`, and `server`. Each device requires a name, IP address or resolvable host name, port (`1`-`65535`), and type. Switches and servers are checked by ping and TCP only. For cameras, an RTSP `401 Unauthorized` response is reported as `DEGRADED` with an authentication-required message; Camwatch does not currently authenticate to the camera.
 
 ## Run
 

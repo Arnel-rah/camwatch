@@ -2,11 +2,14 @@ package checker
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"time"
 )
+
+var ErrRTSPAuthenticationRequired = errors.New("RTSP authentication required")
 
 func CheckRTSP(address string, timeout time.Duration) Result {
 	start := time.Now()
@@ -38,6 +41,12 @@ func CheckRTSP(address string, timeout time.Duration) Result {
 	}
 
 	fields := strings.Fields(statusLine)
+	if len(fields) >= 2 && fields[0] == "RTSP/1.0" && fields[1] == "401" {
+		return Result{
+			Latency: time.Since(start),
+			Err:     fmt.Errorf("%w: %s", ErrRTSPAuthenticationRequired, strings.TrimSpace(statusLine)),
+		}
+	}
 	if len(fields) < 3 || fields[0] != "RTSP/1.0" || fields[1] != "200" || fields[2] != "OK" {
 		return Result{
 			Latency: time.Since(start),
