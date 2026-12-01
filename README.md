@@ -61,6 +61,7 @@ Available options:
 -format   output format: table or json (default: table)
 -watch    continuously repeat diagnostics until interrupted
 -interval delay between checks in watch mode (default: 30s)
+-metrics-addr serve Prometheus metrics on this address (disabled by default; requires -watch)
 ```
 
 Examples:
@@ -70,9 +71,21 @@ go run ./cmd/checker -config devices.yaml -timeout 3s -workers 5
 go run ./cmd/checker -format json
 go run ./cmd/checker -watch -interval 1m
 go run ./cmd/checker -watch -interval 30s -format json
+go run ./cmd/checker -watch -interval 30s -metrics-addr 127.0.0.1:9090
 ```
 
 Watch mode marks each device as `INITIAL`, `UNCHANGED`, or `CHANGED` when its health status transitions, and stops cleanly with `Ctrl+C` after the current check cycle. In watch mode, JSON output is newline-delimited (one report per cycle).
+
+## Prometheus metrics
+
+Metrics are opt-in and available while Camwatch is running in watch mode:
+
+```sh
+curl http://127.0.0.1:9090/healthz
+curl http://127.0.0.1:9090/metrics
+```
+
+The exporter reports current device status, latest diagnostic latency, last-check timestamp, status counters, and total scan duration. Configure Prometheus to scrape `127.0.0.1:9090`. The endpoint has no authentication and exposes device names and IP addresses; keep it on loopback or a trusted, access-controlled network.
 
 The JSON output includes a summary and per-device latency in milliseconds for scripts and other tools. In one-shot mode, the process exits with `0` when all devices are `UP`, `1` when one or more devices are `DEGRADED` or `DOWN`, and `2` for configuration, argument, or output errors.
 
