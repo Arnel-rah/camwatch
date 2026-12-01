@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -76,6 +77,25 @@ func TestWriteTableIncludesDeviceAndSummary(t *testing.T) {
 	}
 }
 
+func TestWriteTableShowsStatusChangesWhenWatching(t *testing.T) {
+	var output bytes.Buffer
+	results := []checker.Diagnosis{{
+		Device:  checker.Device{Name: "Front camera", IP: "192.168.1.10", Port: 554},
+		Status:  checker.StatusDegraded,
+		Change:  "CHANGED",
+		Message: "Front camera: réseau OK, port KO",
+	}}
+
+	if err := writeTableWithChanges(&output, results, time.Millisecond, true); err != nil {
+		t.Fatalf("writeTableWithChanges() error = %v", err)
+	}
+	for _, want := range []string{"CHANGE", "CHANGED", "Front camera"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("watch table does not contain %q:\n%s", want, output.String())
+		}
+	}
+}
+
 func TestRunRejectsInvalidOptions(t *testing.T) {
 	tests := []struct {
 		name string
@@ -84,6 +104,7 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 	}{
 		{name: "non-positive timeout", args: []string{"-timeout", "0s"}, want: "timeout must be greater than zero"},
 		{name: "non-positive workers", args: []string{"-workers", "0"}, want: "workers must be greater than zero"},
+		{name: "non-positive interval", args: []string{"-interval", "0s"}, want: "interval must be greater than zero"},
 		{name: "unsupported format", args: []string{"-format", "xml"}, want: "unsupported format"},
 	}
 
@@ -97,5 +118,52 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 				t.Fatalf("stderr = %q, want it to contain %q", stderr.String(), tt.want)
 			}
 		})
+	}
+}
+
+func TestMarkChangesReportsInitialStableAndChangedStates(t *testing.T) {
+	results := []checker.Diagnosis{{
+		Device: checker.Device{Name: "Camera", IP: "192.168.1.10", Port: 554},
+		Status: checker.StatusUp,
+	}}
+
+	previous := markChanges(results, nil)
+	if results[0].Change != "INITIAL" {
+		t.Fatalf("initial change = %q, want INITIAL", results[0].Change)
+	}
+
+	results[0].Change = ""
+	previous = markChanges(results, previous)
+	if results[0].Change != "UNCHANGED" {
+		t.Fatalf("stable change = %q, want UNCHANGED", results[0].Change)
+	}
+
+	results[0].Status = checker.StatusDown
+	previous = markChanges(results, previous)
+	if results[0].Change != "CHANGED" {
+		t.Fatalf("changed state = %q, want CHANGED", results[0].Change)
+	}
+	if previous[deviceKey(results[0].Device)] != checker.StatusDown {
+		t.Fatal("previous state was not updated")
+	}
+}
+
+func TestRunWatchRepeatsUntilContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cycles := 0
+	err := runWatch(ctx, time.Millisecond, func() error {
+		cycles++
+		if cycles == 3 {
+			cancel()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("runWatch() error = %v", err)
+	}
+	if cycles != 3 {
+		t.Fatalf("runWatch() completed %d cycles, want 3", cycles)
 	}
 }

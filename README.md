@@ -59,6 +59,8 @@ Available options:
 -timeout  timeout for each individual check (default: 5s)
 -workers  maximum devices checked concurrently (default: 10)
 -format   output format: table or json (default: table)
+-watch    continuously repeat diagnostics until interrupted
+-interval delay between checks in watch mode (default: 30s)
 ```
 
 Examples:
@@ -66,9 +68,13 @@ Examples:
 ```sh
 go run ./cmd/checker -config devices.yaml -timeout 3s -workers 5
 go run ./cmd/checker -format json
+go run ./cmd/checker -watch -interval 1m
+go run ./cmd/checker -watch -interval 30s -format json
 ```
 
-The JSON output includes a summary and per-device latency in milliseconds for scripts and other tools. The process exits with `0` when all devices are `UP`, `1` when one or more devices are `DEGRADED` or `DOWN`, and `2` for configuration, argument, or output errors.
+Watch mode marks each device as `INITIAL`, `UNCHANGED`, or `CHANGED` when its health status transitions, and stops cleanly with `Ctrl+C` after the current check cycle. In watch mode, JSON output is newline-delimited (one report per cycle).
+
+The JSON output includes a summary and per-device latency in milliseconds for scripts and other tools. In one-shot mode, the process exits with `0` when all devices are `UP`, `1` when one or more devices are `DEGRADED` or `DOWN`, and `2` for configuration, argument, or output errors.
 
 ## Try locally with MediaMTX
 

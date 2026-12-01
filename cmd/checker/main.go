@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -22,6 +24,7 @@ type jsonDiagnosis struct {
 	LatencyMS float64        `json:"latency_ms"`
 	Detail    string         `json:"detail,omitempty"`
 	Message   string         `json:"message"`
+	Change    string         `json:"change,omitempty"`
 }
 
 type jsonReport struct {
@@ -38,16 +41,28 @@ type summary struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runWithSignals(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func runWithSignals(args []string, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return runContext(ctx, args, stdout, stderr)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runContext(context.Background(), args, stdout, stderr)
+}
+
+func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("camwatch", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "devices.yaml", "path to the devices YAML file")
 	timeout := flags.Duration("timeout", checker.DefaultTimeout, "timeout for each diagnostic check")
 	workers := flags.Int("workers", checker.DefaultWorkers, "maximum number of devices to check concurrently")
 	format := flags.String("format", "table", "output format: table or json")
+	watch := flags.Bool("watch", false, "run diagnostics continuously")
+	interval := flags.Duration("interval", 30*time.Second, "delay between checks in watch mode")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -63,6 +78,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "workers must be greater than zero")
 		return 2
 	}
+	if *interval <= 0 {
+		fmt.Fprintln(stderr, "interval must be greater than zero")
+		return 2
+	}
 	if *format != "table" && *format != "json" {
 		fmt.Fprintf(stderr, "unsupported format %q (expected table or json)\n", *format)
 		return 2
@@ -74,30 +93,55 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	started := time.Now()
-	results, err := checker.DiagnoseAllWithOptions(devices, *timeout, *workers)
-	if err != nil {
-		fmt.Fprintf(stderr, "run diagnostics: %v\n", err)
-		return 2
-	}
-	elapsed := time.Since(started)
-
-	if *format == "json" {
-		err = writeJSON(stdout, results, elapsed)
-	} else {
-		err = writeTable(stdout, results, elapsed)
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "write results: %v\n", err)
-		return 2
-	}
-
-	for _, result := range results {
-		if result.Status != checker.StatusUp {
-			return 1
+	var previous map[string]checker.Status
+	runCycle := func() (bool, error) {
+		started := time.Now()
+		results, err := checker.DiagnoseAllWithOptions(devices, *timeout, *workers)
+		if err != nil {
+			return false, fmt.Errorf("run diagnostics: %w", err)
 		}
+		elapsed := time.Since(started)
+		if *watch {
+			previous = markChanges(results, previous)
+		}
+
+		if *format == "json" {
+			err = writeJSON(stdout, results, elapsed)
+		} else {
+			err = writeTableWithChanges(stdout, results, elapsed, *watch)
+		}
+		if err != nil {
+			return false, fmt.Errorf("write results: %w", err)
+		}
+
+		for _, result := range results {
+			if result.Status != checker.StatusUp {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
-	return 0
+
+	if *watch {
+		if err := runWatch(ctx, *interval, func() error {
+			_, err := runCycle()
+			return err
+		}); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		return 0
+	}
+
+	allUp, err := runCycle()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if allUp {
+		return 0
+	}
+	return 1
 }
 
 func writeJSON(w io.Writer, results []checker.Diagnosis, elapsed time.Duration) error {
@@ -114,25 +158,43 @@ func writeJSON(w io.Writer, results []checker.Diagnosis, elapsed time.Duration) 
 			LatencyMS: milliseconds(result.Latency),
 			Detail:    result.Detail,
 			Message:   result.Message,
+			Change:    result.Change,
 		})
 	}
 	return json.NewEncoder(w).Encode(report)
 }
 
 func writeTable(w io.Writer, results []checker.Diagnosis, elapsed time.Duration) error {
+	return writeTableWithChanges(w, results, elapsed, false)
+}
+
+func writeTableWithChanges(w io.Writer, results []checker.Diagnosis, elapsed time.Duration, showChanges bool) error {
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(table, "STATUS\tDEVICE\tTYPE\tADDRESS\tLEVEL\tLATENCY\tMESSAGE"); err != nil {
+	header := "STATUS\tDEVICE\tTYPE\tADDRESS\tLEVEL\tLATENCY\tMESSAGE"
+	if showChanges {
+		header = "CHANGE\t" + header
+	}
+	if _, err := fmt.Fprintln(table, header); err != nil {
 		return err
 	}
 	for _, result := range results {
 		device := result.Device
-		if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%.2f ms\t%s\n",
-			result.Status, device.Name, device.Type, net.JoinHostPort(device.IP, fmt.Sprint(device.Port)),
-			result.Level, milliseconds(result.Latency), result.Message); err != nil {
+		fields := []any{result.Status, device.Name, device.Type, net.JoinHostPort(device.IP, fmt.Sprint(device.Port)),
+			result.Level, milliseconds(result.Latency), result.Message}
+		format := "%s\t%s\t%s\t%s\t%s\t%.2f ms\t%s\n"
+		if showChanges {
+			fields = append([]any{result.Change}, fields...)
+			format = "%s\t%s\t%s\t%s\t%s\t%s\t%.2f ms\t%s\n"
+		}
+		if _, err := fmt.Fprintf(table, format, fields...); err != nil {
 			return err
 		}
 		if result.Detail != "" {
-			if _, err := fmt.Fprintf(table, "\t\t\t\t\t\tDetail: %s\n", result.Detail); err != nil {
+			indent := "\t\t\t\t\t\t"
+			if showChanges {
+				indent += "\t"
+			}
+			if _, err := fmt.Fprintf(table, "%sDetail: %s\n", indent, result.Detail); err != nil {
 				return err
 			}
 		}
@@ -164,4 +226,45 @@ func summarize(results []checker.Diagnosis) summary {
 
 func milliseconds(duration time.Duration) float64 {
 	return float64(duration) / float64(time.Millisecond)
+}
+
+func markChanges(results []checker.Diagnosis, previous map[string]checker.Status) map[string]checker.Status {
+	current := make(map[string]checker.Status, len(results))
+	for i := range results {
+		key := deviceKey(results[i].Device)
+		oldStatus, exists := previous[key]
+		switch {
+		case !exists:
+			results[i].Change = "INITIAL"
+		case oldStatus != results[i].Status:
+			results[i].Change = "CHANGED"
+		default:
+			results[i].Change = "UNCHANGED"
+		}
+		current[key] = results[i].Status
+	}
+	return current
+}
+
+func deviceKey(device checker.Device) string {
+	return device.Name + "\x00" + net.JoinHostPort(device.IP, fmt.Sprint(device.Port))
+}
+
+func runWatch(ctx context.Context, interval time.Duration, poll func() error) error {
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := poll(); err != nil {
+			return err
+		}
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
 }
