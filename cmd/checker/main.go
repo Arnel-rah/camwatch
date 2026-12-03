@@ -18,6 +18,7 @@ import (
 	"github.com/Arnel-rah/camwatch/internal/checker"
 	"github.com/Arnel-rah/camwatch/internal/config"
 	"github.com/Arnel-rah/camwatch/internal/metrics"
+	"github.com/Arnel-rah/camwatch/internal/report"
 )
 
 type jsonDiagnosis struct {
@@ -67,7 +68,13 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	watch := flags.Bool("watch", false, "run diagnostics continuously")
 	interval := flags.Duration("interval", 30*time.Second, "delay between checks in watch mode")
 	metricsAddr := flags.String("metrics-addr", "", "serve Prometheus metrics on this address (requires -watch)")
+	reportURL := flags.String("report-url", "", "HTTPS URL of the central report API")
+	siteID := flags.String("site-id", "", "site identifier registered with the central API")
+	reportCA := flags.String("report-ca", "", "CA certificate PEM file for the central API (optional)")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if flags.NArg() != 0 {
@@ -93,6 +100,24 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if *metricsAddr != "" && !*watch {
 		fmt.Fprintln(stderr, "-metrics-addr requires -watch")
 		return 2
+	}
+	if (*reportURL == "") != (*siteID == "") || (*reportCA != "" && *reportURL == "") {
+		fmt.Fprintln(stderr, "-report-url and -site-id must be provided together; -report-ca requires -report-url")
+		return 2
+	}
+	if *siteID != "" && !report.ValidSiteID(*siteID) {
+		fmt.Fprintln(stderr, "site ID must start with a letter or digit and contain only letters, digits, hyphens, or underscores")
+		return 2
+	}
+	var reportClient *report.Client
+	if *reportURL != "" {
+		token := os.Getenv("CAMWATCH_REPORT_TOKEN")
+		client, clientErr := report.NewClientWithCA(*reportURL, token, *reportCA)
+		if clientErr != nil {
+			fmt.Fprintf(stderr, "configure central reporting: %v\n", clientErr)
+			return 2
+		}
+		reportClient = client
 	}
 
 	devices, err := config.LoadDevices(*configPath)
@@ -142,11 +167,11 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return false, fmt.Errorf("run diagnostics: %w", err)
 		}
 		elapsed := time.Since(started)
-		if exporter != nil {
-			exporter.Record(results, elapsed)
-		}
 		if *watch {
 			previous = markChanges(results, previous)
+		}
+		if exporter != nil {
+			exporter.Record(results, elapsed)
 		}
 
 		if *format == "json" {
@@ -156,6 +181,16 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		if err != nil {
 			return false, fmt.Errorf("write results: %w", err)
+		}
+
+		if reportClient != nil {
+			batch := report.NewBatch(*siteID, results, elapsed)
+			if err := reportClient.Send(ctx, batch); err != nil {
+				if !*watch {
+					return false, fmt.Errorf("send central report: %w", err)
+				}
+				fmt.Fprintf(stderr, "send central report: %v\n", err)
+			}
 		}
 
 		for _, result := range results {

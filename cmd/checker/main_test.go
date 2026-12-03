@@ -107,6 +107,9 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 		{name: "non-positive interval", args: []string{"-interval", "0s"}, want: "interval must be greater than zero"},
 		{name: "unsupported format", args: []string{"-format", "xml"}, want: "unsupported format"},
 		{name: "metrics without watch", args: []string{"-metrics-addr", "127.0.0.1:9090"}, want: "-metrics-addr requires -watch"},
+		{name: "report URL without site", args: []string{"-report-url", "https://central.example"}, want: "-report-url and -site-id must be provided together"},
+		{name: "report CA without endpoint", args: []string{"-report-ca", "ca.pem"}, want: "-report-url and -site-id must be provided together"},
+		{name: "invalid site ID", args: []string{"-report-url", "https://central.example", "-site-id", "../site"}, want: "site ID must start"},
 	}
 
 	for _, tt := range tests {
@@ -119,6 +122,16 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 				t.Fatalf("stderr = %q, want it to contain %q", stderr.String(), tt.want)
 			}
 		})
+	}
+}
+
+func TestRunHelpReturnsSuccess(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(-h) exit code = %d, want 0", code)
+	}
+	if !strings.Contains(stderr.String(), "-report-url") {
+		t.Fatalf("help output does not include reporting options:\n%s", stderr.String())
 	}
 }
 

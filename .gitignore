@@ -5,6 +5,9 @@
 *.test
 *.out
 coverage.out
+/data/reports/
+/agents.yaml
+*.key
 
 # Local environment files
 .env
