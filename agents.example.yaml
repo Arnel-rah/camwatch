@@ -1,0 +1,3 @@
+agents:
+  - id: site-a
+    token_env: CAMWATCH_SITE_A_TOKEN

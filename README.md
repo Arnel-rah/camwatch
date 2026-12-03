@@ -64,6 +64,9 @@ Available options:
 -watch    continuously repeat diagnostics until interrupted
 -interval delay between checks in watch mode (default: 30s)
 -metrics-addr serve Prometheus metrics on this address (disabled by default; requires -watch)
+-report-url  HTTPS URL of the central report API
+-site-id     site identifier registered with the central API
+-report-ca   optional CA PEM file for a private central API certificate
 ```
 
 Examples:
@@ -74,7 +77,10 @@ go run ./cmd/checker -format json
 go run ./cmd/checker -watch -interval 1m
 go run ./cmd/checker -watch -interval 30s -format json
 go run ./cmd/checker -watch -interval 30s -metrics-addr 127.0.0.1:9090
+CAMWATCH_REPORT_TOKEN="$SITE_A_TOKEN" go run ./cmd/checker -watch -report-url https://monitor.example.com -site-id site-a
 ```
+
+`-report-url` and `-site-id` must be used together. The agent reads its bearer token from `CAMWATCH_REPORT_TOKEN`; it sends one report after each scan, or after every scan in watch mode. The URL must use HTTPS. For a private CA, pass its PEM certificate with `-report-ca`.
 
 Watch mode marks each device as `INITIAL`, `UNCHANGED`, or `CHANGED` when its health status transitions, and stops cleanly with `Ctrl+C` after the current check cycle. In watch mode, JSON output is newline-delimited (one report per cycle).
 
@@ -90,6 +96,46 @@ curl http://127.0.0.1:9090/metrics
 The exporter reports current device status, latest diagnostic latency, last-check timestamp, status counters, and total scan duration. Configure Prometheus to scrape `127.0.0.1:9090`. The endpoint has no authentication and exposes device names and IP addresses; keep it on loopback or a trusted, access-controlled network.
 
 The JSON output includes a summary and per-device latency in milliseconds for scripts and other tools. In one-shot mode, the process exits with `0` when all devices are `UP`, `1` when one or more devices are `DEGRADED` or `DOWN`, and `2` for configuration, argument, or output errors.
+
+## Send reports to a central server
+
+The optional HTTPS reporting client sends one inventory snapshot after each diagnostic cycle. Configure the site ID and HTTPS API URL, and provide that site's bearer token via the `CAMWATCH_REPORT_TOKEN` environment variable. Generate independent random tokens of at least 32 characters and keep them in a secret manager or protected environment configuration; do not put token values in YAML or commit them. The client does not follow redirects, so credentials cannot be forwarded to a redirected endpoint.
+
+Create a site token and a separate admin token in your deployment's secret manager. Copy [agents.example.yaml](./agents.example.yaml) to the ignored local `agents.yaml`; it contains environment-variable names only. Start the central API with a TLS certificate whose name matches the DNS name agents use:
+
+```sh
+CAMWATCH_ADMIN_TOKEN="$ADMIN_TOKEN" \
+CAMWATCH_SITE_A_TOKEN="$SITE_A_TOKEN" \
+go run ./cmd/server \
+  -listen 0.0.0.0:8443 \
+  -tls-cert server.crt \
+  -tls-key server.key \
+  -agents agents.yaml
+```
+
+The listener defaults to loopback. Bind to a routable interface only behind a firewall and with a valid TLS certificate. Open only the API port to the agent sites. Agents initiate outbound HTTPS, so camera ports do not need to be exposed. A private CA can be supplied on the agent with `-report-ca server-ca.crt`.
+
+The API persists the latest report per site in `data/reports/` with restricted file permissions. An admin token can list reports; agents are not authorized to read them:
+
+```sh
+curl --fail --cacert server-ca.crt \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://monitor.example.com:8443/api/v1/reports
+```
+
+Run an agent at the site with:
+
+```sh
+CAMWATCH_REPORT_TOKEN="$SITE_A_TOKEN" \
+go run ./cmd/checker \
+  -watch \
+  -interval 30s \
+  -report-url https://monitor.example.com:8443 \
+  -site-id site-a \
+  -report-ca server-ca.crt
+```
+
+The API validates report contents and the token-to-site mapping. The first version does not queue reports while offline. In watch mode a failed upload is printed to stderr and the agent continues scanning; in one-shot mode it returns an error. It uses bearer tokens over TLS (not mTLS yet), stores only the latest report per site, and is a prototype rather than a hardened multi-tenant service.
 
 ## Try locally with MediaMTX
 
